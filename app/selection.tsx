@@ -68,6 +68,7 @@ export default function SelectionScreen() {
 
     const payload = {
       action: 'update',
+      feature: selectedFeature,
       scenarioNumber: selectedScenario.scenarioNumber,
       summary: summary,
       reporter: reporter

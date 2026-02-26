@@ -1,122 +1,215 @@
-import { useLocalSearchParams, useRouter } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, Button, Platform, StyleSheet, Text, TextInput, View } from 'react-native';
-// We DO NOT import the native voice library here to prevent phone crashes on Expo Go
+import React, { useEffect, useState, useRef } from 'react';
+import { TouchableOpacity } from 'react-native';
+import {
+  View,
+  Text,
+  Button,
+  StyleSheet,
+  TextInput,
+  ActivityIndicator,
+  NativeModules,
+  NativeEventEmitter,
+  PermissionsAndroid,
+  Platform,
+  Alert,
+} from 'react-native';
+import { useRouter, useLocalSearchParams } from 'expo-router';
+
+const { OfflineSpeech } = NativeModules;
+const speechEmitter = new NativeEventEmitter(OfflineSpeech);
 
 export default function HomeScreen() {
   const router = useRouter();
   const params = useLocalSearchParams();
-  const username = Array.isArray(params.username) ? params.username[0] : (params.username || 'Anonymous');
 
-  const [isRecording, setIsRecording] = useState(false);
+  const username = Array.isArray(params.username)
+    ? params.username[0]
+    : params.username || 'Anonymous';
+
   const [text, setText] = useState('');
+  const [isRecording, setIsRecording] = useState(false);
 
-  // Ref for Web Browser Speech API
-  const recognitionRef = useRef<any>(null);
+  // Holds permanently committed transcript
+  const finalTextRef = useRef<string>('');
 
+  // =============================
+  // Speech Event Listeners
+  // =============================
   useEffect(() => {
-    // 1. SETUP FOR WEB (Real Voice)
-    if (Platform.OS === 'web') {
-      if (typeof window !== 'undefined') {
-        const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-        if (SpeechRecognition) {
-          recognitionRef.current = new SpeechRecognition();
-          recognitionRef.current.continuous = true;
-          recognitionRef.current.interimResults = true;
-          recognitionRef.current.lang = 'en-US';
+    const resultSub = speechEmitter.addListener(
+      'onSpeechResult',
+      (data: string) => {
+        if (!data?.trim()) return;
 
-          recognitionRef.current.onresult = (event: any) => {
-            let currentSessionTranscript = '';
-            for (let i = 0; i < event.results.length; i++) {
-              currentSessionTranscript += event.results[i][0].transcript;
-            }
-            setText(currentSessionTranscript);
-          };
-        }
+        finalTextRef.current =
+          finalTextRef.current +
+          (finalTextRef.current ? ' ' : '') +
+          data.trim();
+
+        setText(finalTextRef.current);
       }
-    }
+    );
+
+    return () => {
+      resultSub.remove();
+    };
   }, []);
 
-  const toggleRecording = () => {
-    if (isRecording) {
-      // --- STOP ---
-      setIsRecording(false);
-      if (Platform.OS === 'web' && recognitionRef.current) {
-        recognitionRef.current.stop();
-      }
-    } else {
-      // --- START ---
-      setIsRecording(true);
+  // =============================
+  // Permission Request
+  // =============================
+  const requestMicPermission = async () => {
+    if (Platform.OS !== 'android') return true;
 
-      if (Platform.OS === 'web') {
-        // A. Real Voice (Laptop)
-        if (recognitionRef.current) {
-          setText('');
-          recognitionRef.current.start();
-        } else {
-          alert("Web Speech API not supported. Please use Chrome.");
-          setIsRecording(false);
-        }
-      } else {
-        // B. Simulated Voice (Phone)
-        // We wait 1.5 seconds and then "type" the text automatically
-        setText('');
-        setTimeout(() => {
-          const simulatedText = "The EV charging station at Main Street is broken.";
-          setText(simulatedText);
-          setIsRecording(false);
-          Alert.alert("Demo Mode", "Real voice requires a custom build. Simulating input for now.");
-        }, 1500);
-      }
+    const granted = await PermissionsAndroid.request(
+      PermissionsAndroid.PERMISSIONS.RECORD_AUDIO
+    );
+
+    if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+      Alert.alert('Microphone permission is required.');
+      return false;
     }
+
+    return true;
+  };
+
+  // =============================
+  // Toggle Recording
+  // =============================
+  const toggleRecording = async () => {
+    const hasPermission = await requestMicPermission();
+    if (!hasPermission) return;
+
+    try {
+      if (isRecording) {
+        OfflineSpeech.stopListening();
+        setIsRecording(false);
+      } else {
+        // Reset transcript for new recording session (optional)
+        finalTextRef.current = '';
+        setText('');
+
+        OfflineSpeech.startListening('en-US');
+        setIsRecording(true);
+      }
+    } catch (error) {
+      console.log('Speech error:', error);
+      setIsRecording(false);
+    }
+  };
+
+  // =============================
+  // Navigation
+  // =============================
+  const handleNext = () => {
+    router.push({
+      pathname: '/selection',
+      params: { text, username },
+    });
   };
 
   return (
     <View style={styles.container}>
       <Text style={styles.title}>Record Summary</Text>
-      <Text style={{ marginBottom: 10 }}>Logged in as: <Text style={{ fontWeight: 'bold' }}>{username}</Text></Text>
 
-      <View style={[styles.micPlaceholder, isRecording && styles.recordingActive]}>
-        {isRecording ? <ActivityIndicator size="large" color="red" /> : <Text style={{ fontSize: 40 }}>🎤</Text>}
-      </View>
+      <Text style={styles.userText}>
+        Logged in as: <Text style={styles.bold}>{username}</Text>
+      </Text>
 
-      <Text style={styles.instructions}>
-        {isRecording ? "Listening..." : "Tap to Record"}
+      <TouchableOpacity
+        style={[
+          styles.micContainer,
+          isRecording && styles.recordingActive,
+        ]}
+        onPressIn={async () => {
+          const hasPermission = await requestMicPermission();
+          if (!hasPermission) return;
+
+          OfflineSpeech.startListening('en-US');
+          setIsRecording(true);
+        }}
+        onPressOut={() => {
+          OfflineSpeech.stopListening();
+          setIsRecording(false);
+        }}
+      >
+        {isRecording ? (
+          <ActivityIndicator size="large" color="red" />
+        ) : (
+          <Text style={styles.micIcon}>🎤</Text>
+        )}
+      </TouchableOpacity>
+
+      <Text style={styles.statusText}>
+        {isRecording ? 'Listening...' : 'Hold to Record'}
       </Text>
 
       <TextInput
-        style={styles.previewText}
+        style={styles.textInput}
         multiline
         value={text}
         onChangeText={setText}
         placeholder="Speech text will appear here..."
       />
 
-      <View style={styles.buttonContainer}>
-        <Button
-          title={isRecording ? "Stop Recording" : "Start Recording"}
-          onPress={toggleRecording}
-          color={isRecording ? "red" : "#007AFF"}
-        />
-      </View>
+      
 
-      <Button
-        title="Next: Review & Save"
-        onPress={() => router.push({
-          pathname: '/selection',
-          params: { text: text, username: username }
-        })}
-      />
+      <Button title="Next" onPress={handleNext} />
     </View>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, justifyContent: 'center', padding: 20, alignItems: 'center' },
-  title: { fontSize: 24, fontWeight: 'bold', marginBottom: 20 },
-  micPlaceholder: { height: 100, width: 100, borderRadius: 50, backgroundColor: '#ddd', justifyContent: 'center', alignItems: 'center', marginBottom: 20 },
-  recordingActive: { backgroundColor: '#ffcccc', borderWidth: 2, borderColor: 'red' },
-  instructions: { marginBottom: 10, color: '#666' },
-  previewText: { width: '100%', height: 100, borderWidth: 1, borderColor: '#ccc', padding: 10, borderRadius: 5, marginBottom: 20, backgroundColor: '#f9f9f9' },
-  buttonContainer: { width: '100%', marginBottom: 10 }
+  container: {
+    flex: 1,
+    justifyContent: 'center',
+    padding: 20,
+    alignItems: 'center',
+  },
+  title: {
+    fontSize: 24,
+    fontWeight: 'bold',
+    marginBottom: 20,
+  },
+  userText: {
+    marginBottom: 10,
+  },
+  bold: {
+    fontWeight: 'bold',
+  },
+  micContainer: {
+    height: 100,
+    width: 100,
+    borderRadius: 50,
+    backgroundColor: '#ddd',
+    justifyContent: 'center',
+    alignItems: 'center',
+    marginBottom: 20,
+  },
+  recordingActive: {
+    backgroundColor: '#ffcccc',
+    borderWidth: 2,
+    borderColor: 'red',
+  },
+  micIcon: {
+    fontSize: 40,
+  },
+  statusText: {
+    marginBottom: 10,
+    color: '#666',
+  },
+  textInput: {
+    width: '100%',
+    height: 120,
+    borderWidth: 1,
+    borderColor: '#ccc',
+    padding: 10,
+    borderRadius: 5,
+    marginBottom: 20,
+    backgroundColor: '#f9f9f9',
+  },
+  buttonWrapper: {
+    width: '100%',
+    marginBottom: 10,
+  },
 });
